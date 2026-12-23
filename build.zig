@@ -33,6 +33,15 @@ pub fn build(b: *std.Build) void {
     exe.root_module.addImport("raygui", raygui);
     b.installArtifact(exe);
 
+    if (target.result.os.tag == .windows) exe.root_module.addWin32ResourceFile(.{ .file = b.path("src/assets/icon/poketboy.rc") });
+    if (target.result.os.tag == .macos) {
+        const contents = "Poketboy.app/Contents/";
+        const install = b.getInstallStep();
+        install.dependOn(&b.addInstallFile(exe.getEmittedBin(), contents ++ "MacOS/poketboy").step);
+        install.dependOn(&b.addInstallFile(b.path("src/assets/icon/Info.plist"), contents ++ "Info.plist").step);
+        install.dependOn(&b.addInstallFile(b.path("src/assets/icon/poketboy.icns"), contents ++ "Resources/poketboy.icns").step);
+    }
+
     const run_step = b.step("run", "Run the app");
 
     const run_cmd = b.addRunArtifact(exe);

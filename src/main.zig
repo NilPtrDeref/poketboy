@@ -1,36 +1,69 @@
 const std = @import("std");
-const Io = std.Io;
-
-const poketboy = @import("poketboy");
 const rl = @import("raylib");
+const pb = @import("poketboy");
+const ui = @import("ui/widgets.zig");
+const icon = @import("ui/icon.zig");
+const Assets = @import("ui/assets.zig").Assets;
+const Menu = @import("ui/menu.zig").Menu;
+const Scene = @import("ui/scene.zig").Scene;
+const Table = @import("ui/table.zig").Table;
 
-pub fn main(_: std.process.Init) anyerror!void {
-    // Initialization
-    //--------------------------------------------------------------------------------------
-    const screenWidth = 800;
-    const screenHeight = 450;
+pub fn main(init: std.process.Init) anyerror!void {
+    rl.setConfigFlags(.{ .window_resizable = true, .window_always_run = true, .vsync_hint = true, .window_highdpi = true });
+    rl.initWindow(ui.width, ui.height, "Poketboy");
+    defer rl.closeWindow();
+    rl.setWindowMinSize(ui.width / 2, ui.height / 2);
+    try icon.apply();
+    rl.setExitKey(.null);
+    rl.setTargetFPS(60);
 
-    rl.initWindow(screenWidth, screenHeight, "Poketboy");
-    defer rl.closeWindow(); // Close window and OpenGL context
+    const assets = try Assets.load();
+    ui.assets = &assets;
+    var scene: Scene = .{ .assets = &assets };
+    defer scene.deinit();
+    var session: pb.Session = .{ .gpa = init.gpa, .io = init.io };
+    defer session.close();
+    var menu: Menu = .{ .session = &session, .scene = &scene, .props = .{ .gpa = init.gpa } };
+    defer menu.props.clear();
+    var table: Table = .{ .cards = .{ .gpa = init.gpa }, .scene = &scene, .session = &session };
+    defer table.cards.clear();
+    var playing = false;
+    var curtain: f32 = 1;
 
-    rl.setTargetFPS(60); // Set our game to run at 60 frames-per-second
-    //--------------------------------------------------------------------------------------
+    while (!rl.windowShouldClose() and !menu.quit and !table.quit) {
+        try session.update();
+        if (session.problem) |problem| {
+            menu.problem = problem;
+            session.close();
+            table.reset();
+        }
 
-    // Main game loop
-    while (!rl.windowShouldClose()) { // Detect window close button or ESC key
-        // Update
-        //----------------------------------------------------------------------------------
-        // TODO: Update your variables here
-        //----------------------------------------------------------------------------------
+        const screen_width: f32 = @floatFromInt(rl.getScreenWidth());
+        const screen_height: f32 = @floatFromInt(rl.getScreenHeight());
+        const zoom = @min(screen_width / ui.width, screen_height / ui.height);
+        const offset: rl.Vector2 = .init((screen_width - ui.width * zoom) / 2, (screen_height - ui.height * zoom) / 2);
+        rl.setMouseOffset(@intFromFloat(-offset.x), @intFromFloat(-offset.y));
+        rl.setMouseScale(1 / zoom, 1 / zoom);
+        const density = @as(f32, @floatFromInt(rl.getRenderWidth())) / screen_width;
+        if (rl.isMouseButtonPressed(.left)) ui.press_origin = rl.getMousePosition();
 
-        // Draw
-        //----------------------------------------------------------------------------------
+        const view: ?pb.view.View = if (session.latest) |latest| (if (latest.value == .view) latest.value.view else null) else null;
+        if (view) |shown| try table.update(shown, zoom * density) else try menu.update(zoom * density);
+        if (playing != (view != null)) curtain = 1;
+        playing = view != null;
+        curtain = @max(0, curtain - rl.getFrameTime() * 2.2);
+
         rl.beginDrawing();
         defer rl.endDrawing();
+        rl.clearBackground(ui.ink);
+        rl.beginMode2D(.{ .offset = offset.scale(density), .target = .init(0, 0), .rotation = 0, .zoom = zoom * density });
+        defer rl.endMode2D();
 
-        rl.clearBackground(.white);
-
-        rl.drawText("This is Poketboy!", 190, 200, 20, .light_gray);
-        //----------------------------------------------------------------------------------
+        if (view) |shown| table.draw(shown) else menu.draw();
+        if (curtain > 0) rl.drawRectangle(-ui.width, -ui.height, ui.width * 3, ui.height * 3, ui.ink.fade(curtain));
+        if (table.leave) {
+            session.close();
+            table.reset();
+        }
     }
 }
