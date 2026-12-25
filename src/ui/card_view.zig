@@ -3,6 +3,7 @@ const rl = @import("raylib");
 const pb = @import("poketboy");
 const ui = @import("widgets.zig");
 const space = @import("space.zig");
+const audio = @import("audio.zig");
 const Assets = @import("assets.zig").Assets;
 
 const card_width = 72;
@@ -23,6 +24,8 @@ const Sprite = struct {
     dimmed: bool = false,
     leaving: bool = false,
     flip: f32 = 1,
+    /// Seconds left on top of the deck before being dealt.
+    wait: f32 = 0,
 
     // Cards in the viewer's own hand are drawn flat, in front of the scene.
     position: rl.Vector2 = .init(0, 0),
@@ -53,19 +56,22 @@ pub const CardViews = struct {
     order: std.ArrayList(u16) = .empty,
     hovered: ?u16 = null,
     drag: ?Drag = null,
+    /// Seats that haven't turned their cards over yet.
+    hidden: [pb.game.max_players]bool = @splat(false),
 
     pub fn clear(c: *CardViews) void {
         c.sprites.clearAndFree(c.gpa);
         c.order.clearAndFree(c.gpa);
         c.hovered = null;
         c.drag = null;
+        c.hidden = @splat(false);
     }
 
     pub fn sync(c: *CardViews, view: pb.view.View) !void {
         for (c.sprites.values()) |*sprite| sprite.leaving = true;
-        for (view.players, 0..) |player, seat| for (player.cards) |card| {
+        for (view.players, 0..) |player, seat| for (player.cards, 0..) |card, slot| {
             const entry = try c.sprites.getOrPut(c.gpa, card.id);
-            if (!entry.found_existing) entry.value_ptr.* = .{ .seat = @intCast(seat), .face = card.face, .position = space.project(space.deck) };
+            if (!entry.found_existing) entry.value_ptr.* = .{ .seat = @intCast(seat), .face = card.face, .position = space.project(space.deck), .wait = 0.05 + @as(f32, @floatFromInt(slot * view.players.len + (seat + view.players.len - view.seat) % view.players.len)) * 0.055 };
             const sprite = entry.value_ptr;
             if (sprite.seat != seat) {
                 sprite.selected = false;
@@ -125,7 +131,7 @@ pub const CardViews = struct {
         for (1..view.players.len) |step| {
             const seat = (view.seat + step) % view.players.len;
             const held = view.players[seat].cards;
-            const showing = view.phase == .showdown and view.contested and !view.players[seat].folded;
+            const showing = view.phase == .showdown and view.contested and !view.players[seat].folded and !c.hidden[seat];
             const spot = space.seat(step, view.players.len, if (showing) 0.8 else 0.92, if (showing) 0.72 else 0.62);
             const yaw = if (showing) std.math.atan2(space.camera.position.x - spot.x, space.camera.position.z - spot.z) else space.yawToward(spot);
             const gap = @min(if (showing) @as(f32, 0.4) else 0.27, 1.75 / @max(1, @as(f32, @floatFromInt(held.len -| 1))));
@@ -147,6 +153,7 @@ pub const CardViews = struct {
             }
         }
 
+        const before = c.hovered;
         c.hovered = null;
         if (interactive and c.drag == null) {
             var i = c.order.items.len;
@@ -161,6 +168,7 @@ pub const CardViews = struct {
         }
         if (c.hovered) |id| {
             const sprite = c.sprites.getPtr(id).?;
+            if (before != id) audio.play(.hover, 1.3);
             if (rl.isMouseButtonPressed(.left)) {
                 c.drag = .{ .id = id, .grab = .init(sprite.position.x - mouse.x, sprite.position.y - mouse.y), .start = mouse };
             } else {
@@ -187,6 +195,7 @@ pub const CardViews = struct {
                 if (!drag.moved) {
                     event = .{ .clicked = drag.id };
                 } else if (sprite.position.y < play_line) event = .{ .played = drag.id };
+                audio.play(.card, 1.2);
                 c.drag = null;
             }
         }
@@ -199,13 +208,19 @@ pub const CardViews = struct {
                 c.sprites.swapRemoveAt(index);
                 continue;
             }
+            if (sprite.wait > 0) {
+                index += 1;
+                sprite.wait -= dt;
+                if (sprite.wait <= 0) audio.play(.card, 1);
+                continue;
+            }
             sprite.pose = sprite.pose.mix(sprite.target_pose, ease * 0.8);
             sprite.size += (sprite.target_size - sprite.size) * ease;
             sprite.position.x += (sprite.target.x - sprite.position.x) * ease;
             sprite.position.y += (sprite.target.y - sprite.position.y) * ease;
             sprite.rotation += (sprite.target_rotation - sprite.rotation) * ease;
             sprite.scale += (2 - sprite.scale) * ease;
-            if (!std.meta.eql(sprite.shown, sprite.face)) {
+            if ((sprite.seat == gone or !c.hidden[sprite.seat]) and !std.meta.eql(sprite.shown, sprite.face)) {
                 sprite.flip -= dt * 7;
                 if (sprite.flip <= 0) {
                     sprite.flip = 0;
@@ -221,7 +236,7 @@ pub const CardViews = struct {
     pub fn draw(c: *const CardViews, assets: *const Assets, view: pb.view.View, choosing: bool) void {
         const lifted: ?u16 = if (c.drag) |drag| drag.id else c.hovered;
         for (c.order.items) |id| if (id != lifted) {
-            if (c.sprites.get(id)) |sprite| drawSprite(assets, view, sprite, choosing);
+            if (c.sprites.get(id)) |sprite| if (sprite.wait <= 0) drawSprite(assets, view, sprite, choosing);
         };
         if (lifted) |id| if (c.sprites.get(id)) |sprite| drawSprite(assets, view, sprite, choosing);
     }

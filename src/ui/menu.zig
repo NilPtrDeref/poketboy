@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const pb = @import("poketboy");
 const ui = @import("widgets.zig");
+const audio = @import("audio.zig");
 const space = @import("space.zig");
 const CardViews = @import("card_view.zig").CardViews;
 const Scene = @import("scene.zig").Scene;
@@ -84,6 +85,9 @@ pub const Menu = struct {
         const drift: f32 = @floatCast(@sin(rl.getTime() * 0.25));
         space.camera.position = .init(-2.6 + drift * 1.1, 3.5, 7.9);
         space.camera.target = .init(-2.5 + drift * 0.25, 0.5, -0.4);
+        space.camera.fovy = space.chair.fovy;
+        audio.tension = 0;
+        audio.hush = false;
         try m.scene.render(backdrop, &m.props, zoom);
     }
 
@@ -118,6 +122,7 @@ pub const Menu = struct {
                 if (ui.button(.init(left, 240, 370, 88), .{ .color = ui.orange, .icon = skin.icon_play, .size = 32 }, "New Game", .{})) m.screen = .new_game;
                 if (ui.button(.init(left, 344, 370, 88), .{ .color = ui.green, .icon = skin.icon_world, .size = 32 }, "Multiplayer", .{})) m.screen = .multiplayer;
                 if (ui.button(.init(left, 448, 370, 88), .{ .color = ui.red, .icon = skin.icon_door, .size = 32 }, "Quit", .{})) m.quit = true;
+                ui.volume(left, 560);
             },
             .new_game => {
                 m.typing_address = false;

@@ -521,6 +521,8 @@ SKIN = {
     "icon_world": (16, 16, "E sky 1 1 14 14; e green 2 3 7 8; e green 8 7 13 13; e lime 3 3 5 5; O"),
     "icon_star": (16, 16, "S yellow 8 8 7 3 5; r gold 1 9 14 15; O"),
     "icon_clock": (16, 16, "E white 1 1 14 14; O; L ink 1 8 4 8 8 11 9; N"),
+    "icon_sound": (16, 16, "P white 1 6 4 6 9 2 9 13 4 10 1 10; O; A white 2 6 4 13 11 300 60; O; r silver 1 9 8 13; N"),
+    "icon_music": (16, 16, "R white 5 2 13 5; R white 5 2 6 12; R white 12 2 13 10; E white 2 10 6 14; E white 9 8 13 12; O"),
     "arrow": (16, 12, "P yellow 1 1 14 1 8 9; r gold 7 1 14 9; O"),
 }
 

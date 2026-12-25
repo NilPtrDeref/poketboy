@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const pb = @import("poketboy");
+const audio = @import("audio.zig");
 const Assets = @import("assets.zig").Assets;
 
 pub const width = 1280;
@@ -30,6 +31,10 @@ pub var assets: *const Assets = undefined;
 
 /// Where the current click began, so that releasing a drag over a button does not press it.
 pub var press_origin: rl.Vector2 = .init(-1, -1);
+
+/// The button under the mouse, and since when. Buttons have no identity beyond where they are.
+var hot: rl.Vector2 = .init(-1, -1);
+var hot_since: f64 = 0;
 
 pub const Align = enum { left, center, right };
 
@@ -134,9 +139,17 @@ pub const Look = struct {
     size: f32 = 24,
 };
 
-pub fn button(rect: rl.Rectangle, look: Look, comptime fmt: []const u8, args: anytype) bool {
-    const over = look.enabled and hovered(rect);
-    const began_here = rl.checkCollisionPointRec(press_origin, rect);
+pub fn button(place: rl.Rectangle, look: Look, comptime fmt: []const u8, args: anytype) bool {
+    const over = look.enabled and hovered(place);
+    const began_here = rl.checkCollisionPointRec(press_origin, place);
+    const same = hot.x == place.x and hot.y == place.y;
+    if (over and !same) {
+        hot = .init(place.x, place.y);
+        hot_since = rl.getTime();
+        audio.play(.hover, 1);
+    } else if (!over and same) hot = .init(-1, -1);
+    const swell: f32 = if (over) 4 * pop(rl.getTime() - hot_since, 0.22) else 0;
+    const rect: rl.Rectangle = .init(place.x - swell, place.y - swell / 2, place.width + swell * 2, place.height + swell);
     const pressed = over and began_here and rl.isMouseButtonDown(.left);
     const color = if (!look.enabled) rl.Color.init(92, 86, 112, 255) else if (over) look.color.brightness(0.18) else look.color;
     if (over) frame(assets.skin.button, .init(rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6), cream);
@@ -151,7 +164,15 @@ pub fn button(rect: rl.Rectangle, look: Look, comptime fmt: []const u8, args: an
     const ink_tint: rl.Color = if (look.enabled) .white else .init(150, 145, 165, 255);
     if (look.icon) |icon| rl.drawTexturePro(icon, .init(0, 0, @floatFromInt(icon.width), @floatFromInt(icon.height)), .init(@round(left), @round(middle - icon_size / 2 + 1), icon_size, icon_size), .init(0, 0), 0, ink_tint);
     title(left + icon_size + gap, middle - look.size * 0.46, look.size, .left, if (look.enabled) cream else .init(170, 164, 186, 255), fmt, args);
-    return over and began_here and rl.isMouseButtonReleased(.left);
+    const clicked = over and began_here and rl.isMouseButtonReleased(.left);
+    if (clicked) audio.play(.click, 1);
+    return clicked;
+}
+
+/// Switches for the sound effects and the music.
+pub fn volume(x: f32, y: f32) void {
+    if (button(.init(x, y, 156, 60), .{ .color = if (audio.sound_on) blue else night, .icon = assets.skin.icon_sound }, "{s}", .{if (audio.sound_on) "On" else "Off"})) audio.sound_on = !audio.sound_on;
+    if (button(.init(x + 164, y, 156, 60), .{ .color = if (audio.music_on) purple else night, .icon = assets.skin.icon_music }, "{s}", .{if (audio.music_on) "On" else "Off"})) audio.music_on = !audio.music_on;
 }
 
 pub const Field = struct {

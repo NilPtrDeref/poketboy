@@ -32,6 +32,8 @@ pub const Skin = struct {
     icon_world: rl.Texture2D,
     icon_star: rl.Texture2D,
     icon_clock: rl.Texture2D,
+    icon_sound: rl.Texture2D,
+    icon_music: rl.Texture2D,
     suit_clubs: rl.Texture2D,
     suit_diamonds: rl.Texture2D,
     suit_hearts: rl.Texture2D,

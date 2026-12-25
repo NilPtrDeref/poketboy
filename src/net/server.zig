@@ -6,8 +6,14 @@ const npc = @import("../game/npc.zig");
 const game = @import("../game/game.zig");
 const Game = game.Game;
 
+/// Long enough to read a card or watch a roll. Steps with nothing to look at go by faster.
 const step_delay_ms = 1100;
-const npc_delay_ms = 800;
+const roll_delay_ms = 1600;
+const raise_delay_ms = 550;
+const quick_delay_ms = 300;
+const npc_delay_ms = 500;
+/// NPCs wait for the new phase to be announced before they act.
+const phase_delay_ms = 1300;
 const npc_retry_ms = 4000;
 const response_timeout_ms = 15_000;
 const turn_timeout_ms = 90_000;
@@ -132,10 +138,15 @@ pub const Server = struct {
         }
 
         if (s.game) |running| {
+            const phase = running.phase;
             changed = try s.advance(running, now) or changed;
             if (changed) {
                 s.changed_at = now;
-                s.ask_npcs_at = now + npc_delay_ms;
+                const thinking = s.prng.random().intRangeAtMost(i64, npc_delay_ms, npc_delay_ms * 2);
+                s.ask_npcs_at = now + switch (running.phase) {
+                    .shop, .showdown, .game_over => quick_delay_ms,
+                    else => if (running.phase != phase) phase_delay_ms else thinking,
+                };
                 s.deadline = null;
                 var humans: usize = 0;
                 for (s.controllers) |controller| humans += @intFromBool(controller != null);
@@ -223,7 +234,11 @@ pub const Server = struct {
     /// Resolves one automatic step, NPC decision or timeout at a time so players can follow along.
     fn advance(s: *Server, running: *Game, now: i64) !bool {
         if (running.canStep()) {
-            if (now - s.changed_at < step_delay_ms) return false;
+            const delay: i64 = if (running.stack.last()) |top|
+                (if (top.effect == .raise) raise_delay_ms else if (top.outcome != null) roll_delay_ms else step_delay_ms)
+            else
+                quick_delay_ms;
+            if (now - s.changed_at < delay) return false;
             try running.step();
             return true;
         }

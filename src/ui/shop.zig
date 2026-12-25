@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const pb = @import("poketboy");
 const ui = @import("widgets.zig");
+const fx = @import("fx.zig");
 const Table = @import("table.zig").Table;
 
 const effects = pb.effects;
@@ -55,6 +56,13 @@ pub fn draw(t: *Table, view: pb.view.View, live: bool) void {
         const top = box.y + (1 - arrival) * -500 - (if (over) @as(f32, 6) else 0);
         ui.frame(skin.panel, .init(box.x, top, box.width, box.height), .white);
         const middle = box.x + box.width / 2;
+        if (info.rarity == .legendary) {
+            for (0..10) |ray| {
+                const turn: f32 = @floatCast(rl.getTime() * 20 + @as(f64, @floatFromInt(ray)) * 36);
+                rl.drawCircleSector(.init(middle, top + 104), 92, turn, turn + 16, 3, color.fade(0.28));
+            }
+            if (rl.getRandomValue(0, 9) == 0) fx.embers(.init(middle, top + 120), 80, ui.gold);
+        }
         var y = top + 226;
         switch (effect) {
             .item => |item| {
@@ -81,7 +89,10 @@ pub fn draw(t: *Table, view: pb.view.View, live: bool) void {
         const affordable = me.chips > info.price and room and !me.ready and !me.out;
         const buy: rl.Rectangle = .init(box.x + 14, top + box.height - 66, box.width - 28, 52);
         if (room) {
-            if (ui.button(buy, .{ .color = ui.green, .icon = skin.icon_call, .enabled = affordable and live }, "{d}", .{info.price})) t.session.send(.{ .action = .{ .buy = @intCast(i) } });
+            if (ui.button(buy, .{ .color = ui.green, .icon = skin.icon_call, .enabled = affordable and live }, "{d}", .{info.price})) {
+                fx.burst(.init(middle, top + 120), color, 50, 420);
+                t.session.send(.{ .action = .{ .buy = @intCast(i) } });
+            }
         } else _ = ui.button(buy, .{ .enabled = false }, "{s}", .{if (effect == .item) "Bag Full" else "Sleeve Full"});
     }
 

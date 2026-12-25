@@ -2,6 +2,8 @@ const std = @import("std");
 const rl = @import("raylib");
 const pb = @import("poketboy");
 const ui = @import("widgets.zig");
+const fx = @import("fx.zig");
+const audio = @import("audio.zig");
 const space = @import("space.zig");
 const Table = @import("table.zig").Table;
 
@@ -60,10 +62,10 @@ pub fn opponents(t: *Table, view: View, live: bool) void {
         badges(player.status, middle, y);
 
         const showdown = view.phase == .showdown;
-        if (showdown and !quiet and player.result != null) {
+        if (showdown and !quiet and player.result != null and !t.cards.hidden[seat]) {
             const spot = space.project(space.seat(step, count, 0.8, 0.05));
             const name = pb.hand.names.get(player.result.?);
-            const grown = ui.pop(rl.getTime() - t.phase_since - 0.4, 0.4);
+            const grown = ui.pop(rl.getTime() - t.reveal_at[seat] - 0.15, 0.4);
             if (grown > 0.05) ui.ribbon(spot.x, spot.y - 6, (ui.measure(24, "{s}", .{name}) + 84) * grown, if (player.won > 0) ui.orange else ui.purple, "{s}", .{name});
         } else if (player.bet > 0 and !showdown and view.phase != .shop) {
             const spot = space.project(space.seat(step, count, 0.52, 0));
@@ -80,14 +82,25 @@ pub fn bubbles(t: *const Table, view: View) void {
         const elapsed = rl.getTime() - t.spoke_at[seat];
         if (elapsed > bubble_seconds) continue;
         var buffer: [32]u8 = undefined;
-        const words = switch (view.players[seat].speech.line) {
+        const speaker = view.players[seat];
+        // NPCs vary their patter. People only say what they mean.
+        const mood = if (speaker.npc) (speaker.speech.count + seat) % 3 else 0;
+        const words = t.quips[seat] orelse switch (speaker.speech.line) {
             .nothing => continue,
-            .fold => "I'm out.",
-            .check => "Check.",
-            .stay => "I'll stay.",
-            .call => |amount| std.fmt.bufPrint(&buffer, "Call {d}.", .{amount}) catch continue,
-            .raise => |amount| std.fmt.bufPrint(&buffer, "Raise to {d}!", .{amount}) catch continue,
-            .all_in => "ALL IN!",
+            .fold => ([_][]const u8{ "I'm out.", "Nope.", "Too rich for me." })[mood],
+            .check => ([_][]const u8{ "Check.", "I'll wait.", "Mm-hm. Check." })[mood],
+            .stay => ([_][]const u8{ "I'll stay.", "Perfect already.", "Happy with these." })[mood],
+            .call => |amount| switch (mood) {
+                0 => std.fmt.bufPrint(&buffer, "Call {d}.", .{amount}) catch continue,
+                1 => "You're bluffing.",
+                else => "I'll see that.",
+            },
+            .raise => |amount| switch (mood) {
+                0 => std.fmt.bufPrint(&buffer, "Raise to {d}!", .{amount}) catch continue,
+                1 => std.fmt.bufPrint(&buffer, "{d}. Scared?", .{amount}) catch continue,
+                else => std.fmt.bufPrint(&buffer, "Make it {d}.", .{amount}) catch continue,
+            },
+            .all_in => ([_][]const u8{ "ALL IN!", "EVERYTHING!", "NO REGRETS!" })[mood],
             .swap => |cards| std.fmt.bufPrint(&buffer, "I'll take {d}.", .{cards}) catch continue,
         };
         const grown = ui.pop(elapsed, 0.25) * @as(f32, @floatCast(@min(1, (bubble_seconds - elapsed) * 6)));
@@ -166,8 +179,14 @@ pub fn felt(t: *Table, view: View) void {
     if (view.pot > 0) {
         const pot = space.project(space.pot);
         const amount = t.purse(pb.game.max_players);
+        const heat = audio.tension;
+        const flicker: f32 = @floatCast(@sin(rl.getTime() * 9) * 0.06 + @sin(rl.getTime() * 5.3) * 0.05);
+        rl.beginBlendMode(.additive);
+        rl.drawCircleGradient(.init(pot.x, pot.y - 6), 60 + 110 * heat, ui.orange.fade(@max(0, 0.12 + heat * 0.45 + flicker * heat)), ui.orange.fade(0));
+        rl.endBlendMode();
+        if (rl.getRandomValue(0, 1000) < @as(i32, @intFromFloat(heat * 420 - 60))) fx.embers(.init(pot.x, pot.y - 12), 42, if (heat > 0.6) ui.red else ui.gold);
         const x = pot.x - @as(f32, if (view.stack.len > 0) 112 else 54);
-        ui.title(x, pot.y - 40, 32, .right, ui.gold, "{d}", .{amount});
+        ui.title(x, pot.y - 40 - t.bump(view.pot, pb.game.max_players), 32 + t.bump(view.pot, pb.game.max_players), .right, ui.gold, "{d}", .{amount});
         ui.title(x, pot.y - 9, 16, .right, ui.cream, "POT", .{});
     }
     const deck = space.project(space.deck);
@@ -206,10 +225,12 @@ pub fn wallet(t: *Table, view: View) void {
     ui.frame(if (view.turn == view.seat) ui.assets.skin.plate_lit else ui.assets.skin.plate, box, .white);
     ui.portrait(ui.assets.avatars[me.avatar], .init(box.x - 10, box.y - 8, 62, 62), view.turn == view.seat, if (me.folded or me.out) .init(140, 140, 155, 255) else .white);
     rl.drawTextureEx(ui.assets.chip, .init(box.x + 62, box.y + 8), 0, 2, .white);
-    ui.text(box.x + 100, box.y + 7, 32, .left, ui.gold, "{d}", .{t.purse(view.seat)});
+    const bump = t.bump(me.chips, view.seat);
+    ui.text(box.x + 100, box.y + 7 - bump / 2, 32 + bump, .left, if (bump > 2) ui.cream else ui.gold, "{d}", .{t.purse(view.seat)});
     if (me.bet > 0 and !showdown) ui.text(box.x + 190, box.y + 14, 20, .left, ui.muted, "in for {d}", .{me.bet});
     const state = if (me.out) "Out" else if (me.folded) "Folded" else if (me.result) |result| pb.hand.names.get(result) else "";
-    ui.text(box.x + box.width - 18, box.y + 12, 24, .right, if (me.folded or me.out) ui.stone else ui.cream, "{s}", .{state});
+    const glow: f32 = @floatCast(@max(0, 1 - (rl.getTime() - t.improved_at) / 1.6));
+    ui.text(box.x + box.width - 18, box.y + 12 - glow * 5, 24 + glow * 12, .right, if (me.folded or me.out) ui.stone else if (glow > 0) ui.gold else ui.cream, "{s}", .{state});
     badges(me.status, ui.width / 2, box.y + box.height - 5);
 }
 
@@ -256,6 +277,14 @@ pub fn actions(t: *Table, view: View) void {
         };
         if (t.console < 0.02) return;
     }
+    if (view.my_turn or view.must_respond) {
+        const pulse: f32 = @floatCast(0.22 + @sin(rl.getTime() * 4) * 0.1);
+        const edge = (if (view.must_respond) ui.blue else ui.gold).fade(pulse);
+        rl.drawRectangleGradientV(0, 0, ui.width, 26, edge, edge.fade(0));
+        rl.drawRectangleGradientV(0, ui.height - 26, ui.width, 26, edge.fade(0), edge);
+        rl.drawRectangleGradientH(0, 0, 26, ui.height, edge, edge.fade(0));
+        rl.drawRectangleGradientH(ui.width - 26, 0, 26, ui.height, edge.fade(0), edge);
+    }
     const shift = (1 - t.console) * 250;
     const x = console.x + 18;
     const y = console.y + shift;
@@ -264,6 +293,7 @@ pub fn actions(t: *Table, view: View) void {
 
     if (view.timeout_ms) |timeout| {
         const left = @as(f64, @floatFromInt(timeout)) - (rl.getTime() - t.received_at) * 1000;
+        if (deciding and left < 6_000 and left > 0 and @mod(left, 1000) < rl.getFrameTime() * 1000) audio.play(.tick, 1);
         if (deciding and left < 20_000) {
             const box: rl.Rectangle = .init(console.x + console.width - 96, y - 34, 90, 38);
             ui.frame(skin.plate, box, .white);
@@ -303,9 +333,10 @@ pub fn actions(t: *Table, view: View) void {
     }
 
     if (view.phase == .showdown) {
-        const words = if (me.ready) "Waiting for others..." else if (view.contested) "The cards are down!" else "Nobody else stayed in.";
+        const suspense = rl.getTime() < t.finale_at;
+        const words = if (suspense) "Wait for it..." else if (me.ready) "Waiting for others..." else if (view.contested) "The cards are down!" else "Nobody else stayed in.";
         ui.text(console.x + console.width / 2, y + 40, 24, .center, ui.cream, "{s}", .{words});
-        if (ui.button(.init(x, y + 128, wide, 66), .{ .color = ui.green, .icon = skin.icon_play, .enabled = !me.ready }, "Continue", .{})) t.session.send(.{ .action = .ready });
+        if (ui.button(.init(x, y + 128, wide, 66), .{ .color = ui.green, .icon = skin.icon_play, .enabled = !me.ready and !suspense }, "Continue", .{})) t.session.send(.{ .action = .ready });
         return;
     }
     if (!view.my_turn) return;
@@ -368,7 +399,7 @@ pub fn actions(t: *Table, view: View) void {
 }
 
 pub fn celebration(t: *const Table, view: View) void {
-    const elapsed = rl.getTime() - t.phase_since;
+    const elapsed = rl.getTime() - t.finale_at;
     var winners: usize = 0;
     var best: usize = 0;
     for (view.players, 0..) |player, i| {
@@ -379,20 +410,7 @@ pub fn celebration(t: *const Table, view: View) void {
     for (view.players) |player| winners += @intFromBool(player.won == winner.won);
 
     const mine = view.players[view.seat].won == winner.won;
-    const count = view.players.len;
-    const step = (best + count - view.seat) % count;
-    const from = space.project(space.pot);
-    const to = if (mine) rl.Vector2.init(ui.width / 2 - 140, 476) else space.project(space.seat(step, count, 0.8, 0.3));
-    for (0..16) |i| {
-        const late: f32 = @floatCast((elapsed - 0.5 - @as(f64, @floatFromInt(i)) * 0.05) / 0.6);
-        if (late <= 0 or late >= 1) continue;
-        const spread: f32 = @as(f32, @floatFromInt(i % 5)) * 14 - 28;
-        const x = from.x + (to.x - from.x) * late + spread * @sin(late * std.math.pi);
-        const y = from.y + (to.y - from.y) * late - @sin(late * std.math.pi) * 90;
-        rl.drawTextureEx(ui.assets.chip, .init(x - 16, y - 16), 0, 2, .white);
-    }
-
-    const grown = ui.pop(elapsed - 0.7, 0.45);
+    const grown = ui.pop(elapsed - 0.25, 0.45);
     if (grown <= 0.02) return;
     rl.gl.rlPushMatrix();
     rl.gl.rlTranslatef(ui.width / 2, 378, 0);
@@ -404,5 +422,5 @@ pub fn celebration(t: *const Table, view: View) void {
     else
         ui.title(0, -26, 48, .center, ui.cream, "{s} wins {d}", .{ winner.name, winner.won });
     rl.gl.rlPopMatrix();
-    if (mine) ui.confetti(elapsed - 0.7);
+    if (mine) ui.confetti(elapsed - 0.2);
 }

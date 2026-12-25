@@ -4,6 +4,9 @@ const pb = @import("poketboy");
 const ui = @import("widgets.zig");
 const hud = @import("hud.zig");
 const shop = @import("shop.zig");
+const fx = @import("fx.zig");
+const audio = @import("audio.zig");
+const drama = @import("drama.zig");
 const space = @import("space.zig");
 const CardViews = @import("card_view.zig").CardViews;
 const Scene = @import("scene.zig").Scene;
@@ -26,9 +29,17 @@ pub const Table = struct {
     session: *pb.Session,
     revision: u32 = 0,
     received_at: f64 = 0,
-    phase: ?pb.game.Phase = null,
+    /// What the players are shown, which trails behind the real view while a showdown plays out.
+    shown: View = undefined,
+    cast: [pb.game.max_players]pb.view.PlayerView = undefined,
+    seen: ?drama.Seen = null,
     phase_since: f64 = 0,
-    spoken: [pb.game.max_players]u32 = @splat(0),
+    reveal_at: [pb.game.max_players]f64 = @splat(0),
+    finale_at: f64 = 0,
+    held: ?drama.Seen = null,
+    settled: bool = true,
+    improved_at: f64 = -100,
+    quips: [pb.game.max_players]?[]const u8 = @splat(null),
     spoke_at: [pb.game.max_players]f64 = @splat(-100),
     /// Displayed chip counts, which roll towards the real ones. The last entry is the pot.
     purses: [pb.game.max_players + 1]f32 = @splat(0),
@@ -42,6 +53,7 @@ pub const Table = struct {
 
     pub fn reset(t: *Table) void {
         t.cards.clear();
+        t.scene.cheer = 0;
         t.* = .{ .cards = t.cards, .scene = t.scene, .session = t.session };
     }
 
@@ -49,24 +61,89 @@ pub const Table = struct {
         return @intFromFloat(@round(t.purses[index]));
     }
 
+    /// How much bigger a number should look while it is still counting up or down.
+    pub fn bump(t: *const Table, amount: u32, index: usize) f32 {
+        return @min(8, @abs(@as(f32, @floatFromInt(amount)) - t.purses[index]) * 0.4);
+    }
+
+    pub fn quip(t: *Table, seat: usize, lines: []const []const u8, wait: f64) void {
+        t.quips[seat] = lines[@intCast(rl.getRandomValue(0, @intCast(lines.len - 1)))];
+        t.spoke_at[seat] = rl.getTime() + wait;
+    }
+
     /// Handles input for the hand and paints the room. Must run before anything is drawn to the window.
-    pub fn update(t: *Table, view: View, zoom: f32) !void {
-        const me = view.players[view.seat];
+    pub fn update(t: *Table, latest: View, zoom: f32) !void {
         const now = rl.getTime();
-        if (t.revision != t.session.revision) {
-            const first = t.phase == null;
-            t.revision = t.session.revision;
-            t.received_at = now;
-            try t.cards.sync(view);
-            if (t.phase != view.phase) {
-                t.phase = view.phase;
-                t.phase_since = now;
-            }
+        var view = latest;
+        var changed = t.revision != t.session.revision;
+        if (changed and view.phase == .showdown and (t.seen == null or t.seen.?.phase != .showdown)) {
+            // Hands are turned over one by one, from the weakest to the winner.
+            t.finale_at = now + 0.35;
+            var left: usize = 0;
             for (view.players, 0..) |player, seat| {
-                if (player.speech.count != t.spoken[seat]) t.spoke_at[seat] = now;
-                t.spoken[seat] = player.speech.count;
-                if (first) t.purses[seat] = @floatFromInt(player.chips);
+                t.cards.hidden[seat] = view.contested and seat != view.seat and !player.folded and player.result != null;
+                left += @intFromBool(t.cards.hidden[seat]);
             }
+            var queued = t.cards.hidden;
+            t.finale_at += if (left > 0) 0.9 else 0;
+            while (left > 0) : (left -= 1) {
+                var next: usize = 0;
+                var lowest: u64 = std.math.maxInt(u64);
+                for (view.players, 0..) |player, seat| if (queued[seat]) {
+                    const worth = @as(u64, player.won) * 16 + @backingInt(player.result.?);
+                    if (worth < lowest) {
+                        lowest = worth;
+                        next = seat;
+                    }
+                };
+                queued[next] = false;
+                t.reveal_at[next] = t.finale_at;
+                t.finale_at += if (left == 2) 1.2 else 0.85;
+            }
+            if (t.seen) |seen| t.held = seen;
+        }
+        if (view.phase == .showdown and now < t.finale_at) {
+            for (view.players, 0..) |player, seat| {
+                t.cast[seat] = player;
+                t.cast[seat].won = 0;
+                if (t.held) |held| {
+                    t.cast[seat].chips = held.players[seat].chips;
+                    t.cast[seat].out = held.players[seat].out;
+                }
+            }
+            view.players = t.cast[0..view.players.len];
+            view.log = &.{};
+            if (t.held) |held| view.pot = held.pot;
+            t.settled = false;
+        } else if (!t.settled) {
+            t.settled = true;
+            changed = true;
+        }
+        t.shown = view;
+        for (view.players, 0..) |player, seat| if (t.cards.hidden[seat] and (view.phase != .showdown or now >= t.reveal_at[seat])) {
+            t.cards.hidden[seat] = false;
+            if (view.phase != .showdown) continue;
+            const strength: f32 = @floatFromInt(@backingInt(player.result orelse .nothing));
+            audio.play(.reveal, 0.75 + strength * 0.07);
+            fx.shake(0.1 + strength * 0.06);
+            t.scene.hop_at[seat] = now;
+            if (strength >= 5) {
+                fx.slam(ui.gold, "{s}!", .{pb.hand.names.get(player.result.?)});
+                fx.burst(drama.spot(view, seat, 0.8), ui.gold, 50, 420);
+            }
+        };
+
+        const me = view.players[view.seat];
+        if (changed) {
+            if (t.revision != t.session.revision) t.received_at = now;
+            t.revision = t.session.revision;
+            try t.cards.sync(view);
+            if (t.seen == null or t.seen.?.phase != view.phase) t.phase_since = now;
+            if (t.seen == null) for (view.players, 0..) |player, seat| {
+                t.purses[seat] = @floatFromInt(player.chips);
+            };
+            drama.react(t, view);
+            t.seen = .of(view);
             if (t.pending) |pending| {
                 const usable = switch (pending.source) {
                     .item => |item| for (view.items) |held| {
@@ -85,12 +162,20 @@ pub const Table = struct {
             shown.* += (amount - shown.*) * ease;
             if (@abs(amount - shown.*) < 0.5) shown.* = amount;
         }
+        const betting = view.phase == .bet_one or view.phase == .draw or view.phase == .bet_two or now < t.finale_at;
+        const stakes = @as(f32, @floatFromInt(view.pot)) / @as(f32, @floatFromInt(view.ante * 70));
+        audio.tension += ((if (betting) std.math.clamp(stakes, 0, 1) else 0) - audio.tension) * (1 - @exp(-2 * rl.getFrameTime()));
+        audio.hush = view.phase == .showdown and now < t.finale_at or view.phase == .game_over;
 
         t.tooltip = null;
         if (rl.isKeyPressed(.escape)) {
             if (t.pending != null) t.pending = null else t.paused = !t.paused;
         }
         if (rl.isMouseButtonPressed(.right)) t.pending = null;
+        if (rl.isKeyPressed(.m)) {
+            audio.sound_on = !audio.sound_on;
+            audio.music_on = audio.sound_on;
+        }
 
         const overlay = t.paused or view.phase == .shop or view.phase == .game_over;
         const choosing_card = if (t.pending) |pending| pending.needs.card and pending.card == null else false;
@@ -118,11 +203,27 @@ pub const Table = struct {
         const down = std.math.clamp(mouse.y / ui.height - 0.5, -0.5, 0.5);
         const seat = space.chair.position.add(.init(across * 0.7, -down * 0.3, 0));
         space.camera.position = space.camera.position.add(seat.subtract(space.camera.position).scale(lean));
-        space.camera.target = space.camera.target.add(space.chair.target.subtract(space.camera.target).scale(lean));
+
+        // It also pushes in on whatever matters most.
+        var aim = space.chair.target;
+        var zoomed: f32 = if (view.stack.len > 0 and view.stack[view.stack.len - 1].effect != .raise) 41.5 else 44;
+        if (view.phase == .showdown and now < t.finale_at) {
+            var soonest: f64 = std.math.floatMax(f64);
+            for (1..view.players.len) |step| {
+                const other = (view.seat + step) % view.players.len;
+                if (t.reveal_at[other] + 0.45 < now or t.reveal_at[other] >= soonest or t.reveal_at[other] < t.phase_since) continue;
+                soonest = t.reveal_at[other];
+                aim = space.chair.target.lerp(space.seat(step, view.players.len, 0.9, 0.6), 0.4);
+                zoomed = 37;
+            }
+        }
+        space.camera.target = space.camera.target.add(aim.subtract(space.camera.target).scale(lean));
+        space.camera.fovy += (zoomed - space.camera.fovy) * lean;
         try t.scene.render(view, &t.cards, zoom);
     }
 
-    pub fn draw(t: *Table, view: View) void {
+    pub fn draw(t: *Table) void {
+        const view = t.shown;
         const me = view.players[view.seat];
         const overlay = t.paused or view.phase == .shop or view.phase == .game_over;
         const choosing_card = if (t.pending) |pending| pending.needs.card and pending.card == null else false;
@@ -183,12 +284,13 @@ pub const Table = struct {
         } else if (t.paused) {
             rl.drawRectangle(0, 0, ui.width, ui.height, ui.ink.fade(0.65));
             const middle = ui.width / 2;
-            ui.frame(ui.assets.skin.panel, .init(middle - 200, 172, 400, 372), .white);
+            ui.frame(ui.assets.skin.panel, .init(middle - 200, 172, 400, 446), .white);
             ui.ribbon(middle, 154, 260, ui.purple, "Paused", .{});
             ui.text(middle, 218, 20, .center, ui.muted, "The table plays on without you.", .{});
             if (ui.button(.init(middle - 160, 258, 320, 72), .{ .color = ui.green, .icon = ui.assets.skin.icon_play }, "Resume", .{})) t.paused = false;
             if (ui.button(.init(middle - 160, 346, 320, 72), .{ .color = ui.orange, .icon = ui.assets.skin.icon_back }, "Main Menu", .{})) t.leave = true;
             if (ui.button(.init(middle - 160, 434, 320, 72), .{ .color = ui.red, .icon = ui.assets.skin.icon_door }, "Quit", .{})) t.quit = true;
+            ui.volume(middle - 160, 524);
         }
     }
 

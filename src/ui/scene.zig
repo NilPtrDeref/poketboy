@@ -26,10 +26,15 @@ const shirts = [pb.protocol.avatar_count]rl.Color{
 pub const Scene = struct {
     assets: *const Assets,
     target: ?rl.RenderTexture2D = null,
-    stacked: usize = 0,
     stacked_at: f64 = 0,
     rolled: ?u8 = null,
     rolled_at: f64 = 0,
+    /// Who played whatever is on top of the stack, so that it can fly in from their seat.
+    thrown_by: u8 = 0,
+    hop_at: [pb.game.max_players]f64 = @splat(-100),
+    hurt_at: [pb.game.max_players]f64 = @splat(-100),
+    /// One bit for each seat that is celebrating.
+    cheer: u8 = 0,
 
     pub fn deinit(s: *Scene) void {
         if (s.target) |target| rl.unloadRenderTexture(target);
@@ -77,6 +82,8 @@ pub const Scene = struct {
     pub fn present(s: *const Scene) void {
         const room = (s.target orelse return).texture;
         const full: rl.Rectangle = .init(0, 0, ui.width, ui.height);
+        // A slightly larger copy underneath hides the edges when the screen shakes.
+        rl.drawTexturePro(room, .init(0, 0, @floatFromInt(room.width), @floatFromInt(-room.height)), .init(-20, -20, ui.width + 40, ui.height + 40), .init(0, 0), 0, .gray);
         rl.drawTexturePro(room, .init(0, 0, @floatFromInt(room.width), @floatFromInt(-room.height)), full, .init(0, 0), 0, .white);
         rl.drawTexturePro(s.assets.vignette, .init(0, 0, 256, 256), full, .init(0, 0), 0, .white);
     }
@@ -158,13 +165,20 @@ pub const Scene = struct {
             if (!player.out) {
                 const active = view.turn == @as(u8, @intCast(index));
                 const pace: f64 = if (active) 5 else 1.7;
-                const bob: f32 = @floatCast(@sin(rl.getTime() * pace + @as(f64, @floatFromInt(step)) * 1.9) * (if (active) @as(f64, 0.06) else 0.025));
+                const hop: f32 = @floatCast(rl.getTime() - s.hop_at[index]);
+                const hurt: f32 = @floatCast(rl.getTime() - s.hurt_at[index]);
+                const cheering = s.cheer >> @intCast(index) & 1 == 1;
+                const bounce: f32 = if (cheering) @abs(@sin(@as(f32, @floatCast(@mod(rl.getTime(), 100))) * 7)) * 0.34 else if (hop >= 0 and hop < 0.4) @sin(hop / 0.4 * std.math.pi) * 0.22 else 0;
+                const wince: f32 = if (hurt >= 0 and hurt < 0.6) @sin(hurt * 55) * (0.6 - hurt) * 0.35 else 0;
+                const squash = 1 + bounce * 0.35 - (if (hop >= 0.4 and hop < 0.55) @sin((hop - 0.4) / 0.15 * std.math.pi) * 0.12 else 0);
+                const idle: f32 = @floatCast(@sin(rl.getTime() * pace + @as(f64, @floatFromInt(step)) * 1.9) * (if (active) @as(f64, 0.06) else 0.025));
+                const bob = bounce + idle;
                 const slump: f32 = if (player.folded) 0.14 else 0;
-                const tint: rl.Color = if (player.folded) .init(135, 135, 150, 255) else .white;
+                const tint: rl.Color = if (player.folded) .init(135, 135, 150, 255) else if (wince != 0) .init(255, 150, 140, 255) else .white;
                 const shirt = if (player.folded) shirts[player.avatar].brightness(-0.4) else shirts[player.avatar];
                 rl.drawCylinder(.init(base.x, -1.4, base.z), 0.72 - slump, 0.62, 1.85 + bob - slump, 14, shirt);
-                const head: Pose = .{ .center = .init(base.x, 1.22 + bob - slump, base.z), .yaw = yaw, .roll = if (player.folded) 0.12 else 0 };
-                head.draw(s.assets.avatars[player.avatar], 1.62, 1.62, 11, tint);
+                const head: Pose = .{ .center = .init(base.x + wince, 1.22 + bob - slump, base.z), .yaw = yaw, .roll = if (player.folded) 0.12 else wince * 0.6 + (if (cheering) @sin(@as(f32, @floatCast(@mod(rl.getTime(), 100))) * 7) * 0.12 else 0) };
+                head.draw(s.assets.avatars[player.avatar], 1.62 * (2 - squash), 1.62 * squash, 11, tint);
 
                 if (!player.folded and player.cards.len > 0) for ([_]f32{ -1, 1 }) |side| {
                     const hand = space.seat(step, count, 0.95, 0.2).add(.init(@cos(yaw) * side * 0.72, 0, -@sin(yaw) * side * 0.72));
@@ -221,10 +235,6 @@ pub const Scene = struct {
             peel.draw(s.assets.items.get(.banana_peel), 0.8, 0.8, 4, .white);
         }
 
-        if (view.stack.len != s.stacked) {
-            if (view.stack.len > s.stacked) s.stacked_at = rl.getTime();
-            s.stacked = view.stack.len;
-        }
         const top = if (view.stack.len > 0) view.stack[view.stack.len - 1] else {
             s.rolled = null;
             return;
@@ -238,7 +248,10 @@ pub const Scene = struct {
             if (above > 2) continue;
             const hover: f32 = @floatCast(@sin(rl.getTime() * 2.5) * 0.04);
             const grown: f32 = if (above == 0) ui.pop(rl.getTime() - s.stacked_at, 0.35) else 1;
-            const pose: Pose = .{ .center = .init(-above * 0.5, 0.5 + 0.6 * grown + hover, 0.35 - above * 0.3), .lean = 0.86, .roll = -above * 0.1 + (1 - grown) * 1.5 };
+            const step = (s.thrown_by + view.players.len - view.seat) % view.players.len;
+            const sender: Vector3 = if (step == 0) .init(0, 0.9, 3) else space.seat(step, view.players.len, 1, 0.9);
+            const settled: Vector3 = .init(-above * 0.5, 1.1 + hover, 0.35 - above * 0.3);
+            const pose: Pose = .{ .center = sender.add(settled.subtract(sender).scale(grown)), .lean = 0.86, .roll = -above * 0.1 + (1 - grown) * 6 };
             const tint: rl.Color = if (above > 0) .init(140, 140, 150, 255) else .white;
             switch (play.effect) {
                 .item => |item| pose.draw(s.assets.items.get(item), 1.45 * grown, 1.45 * grown, 8, tint),
